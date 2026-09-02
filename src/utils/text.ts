@@ -7,7 +7,9 @@ export function tokenize(text: string): string[] {
 export function parseSentences(text: string): Sentence[] {
   const normalized = text.replace(/\r\n/g, '\n').trim();
   if (!normalized) return [];
-  const parts = normalized.match(/[^.!?。！？\n]+(?:[.!?。！？]+|$)|\n+/g) || [normalized];
+  // A line break is also a reading boundary. Keep the text before it even when
+  // the line ends with a colon, dialogue marker, heading, or no punctuation.
+  const parts = normalized.match(/[^.!?。！？\n]+(?:[.!?。！？]+|(?=\n|$))/g) || [normalized];
   return parts.map(p => p.trim()).filter(Boolean).map(raw => ({ raw, tokens: tokenize(raw) }));
 }
 
