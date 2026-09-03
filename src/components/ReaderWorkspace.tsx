@@ -5,7 +5,7 @@ import type { Session } from '@supabase/supabase-js';
 import { supabase } from '../lib/supabase';
 import type { Lexicon, LexiconEntry, TextDoc } from '../types';
 import { clampStatus, deepLUrl, desktopEntriesFromJson, googleTranslateUrl, normalizedKey, splitLines, toDesktopLexicon } from '../utils/lexicon';
-import { checkTranslation, collectAutoFillCandidates, testLibreTranslate, translateWithLibreTranslate } from '../utils/localTranslation';
+import { checkTranslation, collectAutoFillCandidates, testLibreTranslate, translateSelectionWithLibreTranslate, translateWithLibreTranslate } from '../utils/localTranslation';
 import { isWordToken, parseSentences, pickSpeechLocale, sentenceToText } from '../utils/text';
 
 type Props = { session: Session; onSignOut: () => void };
@@ -15,7 +15,7 @@ type PopupAnchor = { left: number; top: number; right: number; bottom: number };
 type ReaderPopup = { open: boolean; x: number; y: number; anchor: PopupAnchor | null; manual: boolean };
 type TextBookmark = { sentenceIndex: number; tokenIndex: number };
 type TextBookmarks = Record<string, TextBookmark>;
-type TranslationProvider = 'google' | 'deepl';
+type TranslationProvider = 'google' | 'deepl' | 'libretranslate';
 type LocalConnection = 'idle' | 'checking' | 'connected' | 'offline';
 type SentenceTranslation = { status: 'idle' | 'translating' | 'translated' | 'error'; text: string };
 type AutoFillFailure = { word: string; reason: string };
@@ -171,9 +171,13 @@ export default function ReaderWorkspace({ session, onSignOut }: Props) {
   }, [entries, query]);
   const familiar = entries.filter(e => e.status === 3);
   const due = entries.filter(e => e.status > 0 && e.status < 4);
-  const translationProvider: TranslationProvider = userSettings.translation_provider === 'google' ? 'google' : 'deepl';
   const isLocalTranslationOwner = Boolean(libreTranslateOwnerEmail)
     && session.user.email?.trim().toLowerCase() === libreTranslateOwnerEmail;
+  const translationProvider: TranslationProvider = userSettings.translation_provider === 'google'
+    ? 'google'
+    : userSettings.translation_provider === 'libretranslate' && isLocalTranslationOwner
+      ? 'libretranslate'
+      : 'deepl';
 
   async function refreshAll() {
     if (!supabase) return;
@@ -676,9 +680,33 @@ export default function ReaderWorkspace({ session, onSignOut }: Props) {
     window.speechSynthesis.speak(utterance);
   }
 
-  function openTranslation(text: string) {
+  async function openTranslation(text: string) {
     const source = activeLexicon?.target_language || 'auto';
     const target = activeLexicon?.native_language || 'en';
+    if (translationProvider === 'libretranslate') {
+      if (!isLocalTranslationOwner) throw new Error('Local translation is not enabled for this account.');
+      const sentence = readerPopup.open && popupTokenPosition ? sentences[popupTokenPosition.sentenceIndex] : null;
+      try {
+        const output = await translateSelectionWithLibreTranslate(
+          text,
+          sentence ? sentenceToText(sentence.tokens) : text,
+          source,
+          target
+        );
+        setLocalConnection('connected');
+        setLocalConnectionMessage('Connected to LibreTranslate');
+        const checked = checkTranslation(text, output);
+        if (!checked.ok) throw new Error(`LibreTranslate result rejected: ${checked.reason}.`);
+        return checked.translation;
+      } catch (error) {
+        const isResultError = error instanceof Error
+          && (error.message.includes('selected text marker') || error.message.includes('result rejected'));
+        setLocalConnection(isResultError ? 'connected' : 'offline');
+        const message = isResultError && error instanceof Error ? error.message : localTranslationError(error);
+        setLocalConnectionMessage(message);
+        throw new Error(message);
+      }
+    }
     const url = translationProvider === 'deepl'
       ? deepLUrl(text, source, target)
       : googleTranslateUrl(text, source, target);
@@ -712,8 +740,10 @@ export default function ReaderWorkspace({ session, onSignOut }: Props) {
       return;
     }
     const anchor = anchorFromReaderSelection();
+    const position = selectedReaderPosition();
     const saved = await upsertEntry(phrase, { scope: 'phrase' }, true);
     if (!saved) return;
+    setPopupTokenPosition(position);
     openReaderPopup(anchor);
     setReaderTokenSelection([]);
     window.getSelection()?.removeAllRanges();
@@ -834,13 +864,13 @@ export default function ReaderWorkspace({ session, onSignOut }: Props) {
     return Boolean(window.getSelection()?.toString().trim());
   }
 
-  function selectedReaderSentenceIndex() {
+  function selectedReaderPosition(): TextBookmark | null {
     const manuallySelected = readerTokenSelection
       .slice()
       .sort((a, b) => a.order - b.order)[0];
     if (manuallySelected) {
-      const index = Number(manuallySelected.key.split(':')[0]);
-      if (Number.isInteger(index)) return index;
+      const [sentenceIndex, tokenIndex] = manuallySelected.key.split(':').map(Number);
+      if (Number.isInteger(sentenceIndex) && Number.isInteger(tokenIndex)) return { sentenceIndex, tokenIndex };
     }
 
     const selection = window.getSelection();
@@ -848,12 +878,16 @@ export default function ReaderWorkspace({ session, onSignOut }: Props) {
       const range = selection.getRangeAt(0);
       const selectedToken = Array.from(document.querySelectorAll<HTMLElement>('.reader-text [data-reader-token-key]'))
         .find(token => range.intersectsNode(token));
-      const index = Number(selectedToken?.dataset.readerTokenKey?.split(':')[0]);
-      if (Number.isInteger(index)) return index;
+      const [sentenceIndex, tokenIndex] = (selectedToken?.dataset.readerTokenKey || '').split(':').map(Number);
+      if (Number.isInteger(sentenceIndex) && Number.isInteger(tokenIndex)) return { sentenceIndex, tokenIndex };
     }
 
-    if (readerPopup.open && popupTokenPosition) return popupTokenPosition.sentenceIndex;
+    if (readerPopup.open && popupTokenPosition) return popupTokenPosition;
     return null;
+  }
+
+  function selectedReaderSentenceIndex() {
+    return selectedReaderPosition()?.sentenceIndex ?? null;
   }
 
   function changeReaderMode(mode: 'full' | 'sentence') {
@@ -1094,7 +1128,7 @@ export default function ReaderWorkspace({ session, onSignOut }: Props) {
               </div>
             </div>
             <div className="entry-editor reader-popup-editor">
-              <EntryEditorFields selected={selected} onChange={updateSelected} onTranslate={openTranslation} translationProvider={translationProvider} onTranslationProviderChange={saveTranslationProvider} isSavingTranslationProvider={isSavingTranslationProvider} onDelete={deleteSelectedEntry} />
+              <EntryEditorFields selected={selected} onChange={updateSelected} onTranslate={openTranslation} translationProvider={translationProvider} onTranslationProviderChange={saveTranslationProvider} isSavingTranslationProvider={isSavingTranslationProvider} allowLocalTranslation={isLocalTranslationOwner} onDelete={deleteSelectedEntry} />
             </div>
           </div>}
         </section>}
@@ -1102,7 +1136,7 @@ export default function ReaderWorkspace({ session, onSignOut }: Props) {
         {view === 'dictionary' && <section className="panel dictionary-panel">
           <label className="search"><Search size={16}/><input placeholder="Search target, definition, or notes" value={query} onChange={e => setQuery(e.target.value)} /></label>
           <div className="entry-list">{filteredEntries.map(e => <button key={e.id} onClick={() => setSelected(e)} className={selected?.id === e.id ? 'active' : ''}><strong>{e.target}</strong><span>{e.native.join(' • ') || 'No definition'}</span><em>{statusLabel[e.status]}</em></button>)}</div>
-          <EntryEditor selected={selected} onChange={updateSelected} onTranslate={openTranslation} translationProvider={translationProvider} onTranslationProviderChange={saveTranslationProvider} isSavingTranslationProvider={isSavingTranslationProvider} onDelete={deleteSelectedEntry} />
+          <EntryEditor selected={selected} onChange={updateSelected} onTranslate={openTranslation} translationProvider={translationProvider} onTranslationProviderChange={saveTranslationProvider} isSavingTranslationProvider={isSavingTranslationProvider} allowLocalTranslation={isLocalTranslationOwner} onDelete={deleteSelectedEntry} />
         </section>}
 
         {view === 'review' && <section className="review-grid">
@@ -1119,24 +1153,27 @@ export default function ReaderWorkspace({ session, onSignOut }: Props) {
 type EntryEditorProps = {
   selected: LexiconEntry | null;
   onChange: (patch: Partial<LexiconEntry>) => void;
-  onTranslate: (text: string) => void;
+  onTranslate: (text: string) => Promise<string | void>;
   translationProvider: TranslationProvider;
   onTranslationProviderChange: (provider: TranslationProvider) => void;
   isSavingTranslationProvider: boolean;
+  allowLocalTranslation: boolean;
   onDelete: () => void;
 };
 
-function EntryEditor({ selected, onChange, onTranslate, translationProvider, onTranslationProviderChange, isSavingTranslationProvider, onDelete }: EntryEditorProps) {
+function EntryEditor({ selected, onChange, onTranslate, translationProvider, onTranslationProviderChange, isSavingTranslationProvider, allowLocalTranslation, onDelete }: EntryEditorProps) {
   if (!selected) return <aside className="panel entry-editor empty"><p>Select a word to edit its lexicon entry.</p></aside>;
   return <aside className="panel entry-editor">
-    <EntryEditorFields selected={selected} onChange={onChange} onTranslate={onTranslate} translationProvider={translationProvider} onTranslationProviderChange={onTranslationProviderChange} isSavingTranslationProvider={isSavingTranslationProvider} onDelete={onDelete} />
+    <EntryEditorFields selected={selected} onChange={onChange} onTranslate={onTranslate} translationProvider={translationProvider} onTranslationProviderChange={onTranslationProviderChange} isSavingTranslationProvider={isSavingTranslationProvider} allowLocalTranslation={allowLocalTranslation} onDelete={onDelete} />
   </aside>;
 }
 
-function EntryEditorFields({ selected, onChange, onTranslate, translationProvider, onTranslationProviderChange, isSavingTranslationProvider, onDelete }: Omit<EntryEditorProps, 'selected'> & { selected: LexiconEntry }) {
+function EntryEditorFields({ selected, onChange, onTranslate, translationProvider, onTranslationProviderChange, isSavingTranslationProvider, allowLocalTranslation, onDelete }: Omit<EntryEditorProps, 'selected'> & { selected: LexiconEntry }) {
   const [nativeText, setNativeText] = useState('');
   const [notes, setNotes] = useState('');
   const [needsSeenPrompt, setNeedsSeenPrompt] = useState(false);
+  const [isTranslating, setIsTranslating] = useState(false);
+  const [translationError, setTranslationError] = useState('');
   const definitionRef = useRef<HTMLTextAreaElement>(null);
   useEffect(() => { setNativeText((selected.native || []).join('\n')); setNotes(selected.notes || ''); }, [selected.id, selected.native, selected.notes]);
   useEffect(() => setNeedsSeenPrompt(false), [selected.id]);
@@ -1186,6 +1223,24 @@ function EntryEditorFields({ selected, onChange, onTranslate, translationProvide
       alert('Clipboard access was blocked. Allow clipboard access for this site, then try Paste again.');
     }
   }
+  async function translateEntry() {
+    setTranslationError('');
+    setIsTranslating(true);
+    try {
+      const translation = await onTranslate(selected.target);
+      if (!translation) return;
+      const definitions = splitLines(nativeText);
+      if (!definitions.some(definition => definition.toLocaleLowerCase() === translation.toLocaleLowerCase())) {
+        const nextText = [...definitions, translation].join('\n');
+        setNativeText(nextText);
+        setNeedsSeenPrompt(selected.status === 1);
+      }
+    } catch (error) {
+      setTranslationError(error instanceof Error ? error.message : 'Translation failed.');
+    } finally {
+      setIsTranslating(false);
+    }
+  }
   return <>
     <header>
       <h2>{selected.target}</h2>
@@ -1198,10 +1253,12 @@ function EntryEditorFields({ selected, onChange, onTranslate, translationProvide
         >
           <option value="google">Google Translate</option>
           <option value="deepl">DeepL</option>
+          {allowLocalTranslation && <option value="libretranslate">Local LibreTranslate</option>}
         </select>
-        <button onClick={() => onTranslate(selected.target)}>Translate</button>
+        <button disabled={isTranslating || isSavingTranslationProvider} onClick={() => void translateEntry()}>{isTranslating ? 'Translating...' : 'Translate'}</button>
       </div>
     </header>
+    {translationError && <p className="translation-error" role="alert">{translationError}</p>}
     <label>Status<select value={selected.status} onChange={e => saveWithDrafts({ status: clampStatus(e.target.value) })}>{statusLabel.map((label, i) => <option key={label} value={i}>{i} - {label}</option>)}</select></label>
     <div className="status-actions">{statusLabel.map((label, status) => <button key={label} className={selected.status === status ? 'active' : ''} onClick={() => saveWithDrafts({ status: clampStatus(status) })}>{label}</button>)}</div>
     <small>Keyboard shortcut: press 0–4 to change this entry’s status.</small>
@@ -1288,6 +1345,7 @@ function UserManual() {
       <h3>Local LibreTranslate features</h3>
       <p>These tools are enabled only for specifically approved accounts and require LibreTranslate to be running locally at <code>http://127.0.0.1:5000</code>. Text is sent directly from the browser to that local service, not through the hosted app.</p>
       <ul>
+        <li><strong>Translate a word or phrase:</strong> Choose Local LibreTranslate in an entry popup. The full sentence supplies context, but only the selected word or phrase's translation is added to the Definitions field.</li>
         <li><strong>Translate sentence:</strong> In Sentence mode, translate the entire visible sentence into the active lexicon's native language and show the result inline.</li>
         <li><strong>Fill new definitions:</strong> Test the local connection, find New words in the active text that lack definitions, translate them in sequence, and save acceptable results automatically. Progress can be stopped, and failed words are reported for review.</li>
       </ul>

@@ -1,6 +1,7 @@
 # Language Reader Web
 
 A web-native, invite-only, multi-user version of Language Reader.
+http://bit.ly/4ysYdIe
 
 ## Local setup
 
@@ -29,7 +30,7 @@ The browser app will show a setup screen until the Supabase environment variable
 
 V1 does not call a paid translation API. The reader opens DeepL or Google Translate lookup URLs for selected words or phrases, with source and target languages prefilled when possible. Each user's preferred service is saved in their account settings, with DeepL as the default.
 
-The optional owner-only local translation panel calls LibreTranslate at `http://127.0.0.1:5000` directly from the browser. Start the existing Electron repository's `run-libretranslate.ps1` launcher before testing the connection or filling definitions. Text sent to this local service does not pass through the hosted app.
+The optional owner-only local translation tools call LibreTranslate at `http://127.0.0.1:5000` directly from the browser. Start the existing Electron repository's `run-libretranslate.ps1` launcher before testing the connection or filling definitions. The word/phrase popup also offers Local LibreTranslate; it translates the selection inside its sentence so the surrounding words provide context, then places only the selected text's translation in the Definitions field. Text sent to this local service does not pass through the hosted app.
 
 ## Desktop compatibility
 

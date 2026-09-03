@@ -96,3 +96,64 @@ export async function translateWithLibreTranslate(text: string, source: string, 
   const data = await response.json() as { translatedText?: unknown };
   return String(data.translatedText || '').trim();
 }
+
+function escapeHtml(text: string) {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+/**
+ * Translate a selection in place so LibreTranslate can use the surrounding
+ * sentence, then return only the translated contents of the marked span.
+ */
+export async function translateSelectionWithLibreTranslate(
+  selection: string,
+  sentence: string,
+  source: string,
+  target: string,
+  signal?: AbortSignal
+) {
+  const cleanSelection = selection.trim();
+  const cleanSentence = sentence.trim();
+  if (!cleanSelection) return '';
+
+  let selectionStart = cleanSentence.indexOf(cleanSelection);
+  if (selectionStart < 0) {
+    selectionStart = cleanSentence.toLocaleLowerCase().indexOf(cleanSelection.toLocaleLowerCase());
+  }
+
+  const before = selectionStart >= 0 ? cleanSentence.slice(0, selectionStart) : `${cleanSentence} `;
+  const selected = selectionStart >= 0
+    ? cleanSentence.slice(selectionStart, selectionStart + cleanSelection.length)
+    : cleanSelection;
+  const after = selectionStart >= 0 ? cleanSentence.slice(selectionStart + cleanSelection.length) : '';
+  const markerId = 'language-reader-selected-text';
+  const contextualHtml = `<p>${escapeHtml(before)}<span id="${markerId}">${escapeHtml(selected)}</span>${escapeHtml(after)}</p>`;
+
+  const response = await loopbackFetch('/translate', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      q: contextualHtml,
+      source: source || 'auto',
+      target: target || 'en',
+      format: 'html'
+    }),
+    signal
+  });
+  if (!response.ok) throw new Error(`LibreTranslate returned HTTP ${response.status}.`);
+  const data = await response.json() as { translatedText?: unknown };
+  const translatedHtml = String(data.translatedText || '').trim();
+  if (!translatedHtml) return '';
+
+  const document = new DOMParser().parseFromString(translatedHtml, 'text/html');
+  const translatedSelection = document.getElementById(markerId)?.textContent?.trim();
+  if (!translatedSelection) {
+    throw new Error('LibreTranslate did not preserve the selected text marker.');
+  }
+  return translatedSelection;
+}
