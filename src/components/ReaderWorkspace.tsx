@@ -3,7 +3,7 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'rea
 import type { PointerEvent as ReactPointerEvent } from 'react';
 import type { Session } from '@supabase/supabase-js';
 import { supabase } from '../lib/supabase';
-import type { Lexicon, LexiconEntry, TextDoc } from '../types';
+import type { Lexicon, LexiconEntry, TextBook, TextDoc } from '../types';
 import { clampStatus, deepLUrl, desktopEntriesFromJson, googleTranslateUrl, normalizedKey, splitLines, toDesktopLexicon } from '../utils/lexicon';
 import { checkTranslation, collectAutoFillCandidates, testLibreTranslate, translateSelectionWithLibreTranslate, translateWithLibreTranslate } from '../utils/localTranslation';
 import { isWordToken, parseSentences, pickSpeechLocale, sentenceToText } from '../utils/text';
@@ -29,6 +29,8 @@ type AutoFillState = {
   message: string;
   failures: AutoFillFailure[];
 };
+const allBooksFilter = 'all';
+const unfiledBooksFilter = 'unfiled';
 const statusLabel = ['Ignored', 'New', 'Seen', 'Familiar', 'Known'];
 const popupWidth = 380;
 const popupHeight = 560;
@@ -48,6 +50,7 @@ export default function ReaderWorkspace({ session, onSignOut }: Props) {
   const userId = session.user.id;
   const [view, setView] = useState<View>('reader');
   const [lexicons, setLexicons] = useState<Lexicon[]>([]);
+  const [books, setBooks] = useState<TextBook[]>([]);
   const [texts, setTexts] = useState<TextDoc[]>([]);
   const [activeLexicon, setActiveLexicon] = useState<Lexicon | null>(null);
   const [activeText, setActiveText] = useState<TextDoc | null>(null);
@@ -61,6 +64,8 @@ export default function ReaderWorkspace({ session, onSignOut }: Props) {
   const [isAddingText, setIsAddingText] = useState(false);
   const [draftText, setDraftText] = useState('');
   const [draftTitle, setDraftTitle] = useState('');
+  const [draftBookId, setDraftBookId] = useState('');
+  const [activeBookId, setActiveBookId] = useState(allBooksFilter);
   const [isEditingStory, setIsEditingStory] = useState(false);
   const [storyEditDraft, setStoryEditDraft] = useState('');
   const [isSavingStoryEdit, setIsSavingStoryEdit] = useState(false);
@@ -169,6 +174,11 @@ export default function ReaderWorkspace({ session, onSignOut }: Props) {
     const q = query.trim().toLowerCase();
     return entries.filter(e => !q || e.target.toLowerCase().includes(q) || e.native.join(' ').toLowerCase().includes(q) || e.notes.toLowerCase().includes(q));
   }, [entries, query]);
+  const filteredTexts = useMemo(() => {
+    if (activeBookId === allBooksFilter) return texts;
+    if (activeBookId === unfiledBooksFilter) return texts.filter(text => !text.book_id);
+    return texts.filter(text => text.book_id === activeBookId);
+  }, [activeBookId, texts]);
   const familiar = entries.filter(e => e.status === 3);
   const due = entries.filter(e => e.status > 0 && e.status < 4);
   const isLocalTranslationOwner = Boolean(libreTranslateOwnerEmail)
@@ -181,16 +191,19 @@ export default function ReaderWorkspace({ session, onSignOut }: Props) {
 
   async function refreshAll() {
     if (!supabase) return;
-    const [{ data: lx }, { data: tx }, { data: savedSettings }] = await Promise.all([
+    const [{ data: lx }, { data: bookRows }, { data: tx }, { data: savedSettings }] = await Promise.all([
       supabase.from('lexicons').select('*').order('updated_at', { ascending: false }),
+      supabase.from('text_books').select('*').order('title'),
       supabase.from('texts').select('*').order('updated_at', { ascending: false }),
       supabase.from('user_settings').select('settings').eq('owner_id', userId).maybeSingle()
     ]);
     const nextLexicons = (lx || []) as Lexicon[];
+    const nextBooks = (bookRows || []) as TextBook[];
     const nextTexts = (tx || []) as TextDoc[];
     const settings = (savedSettings?.settings && typeof savedSettings.settings === 'object' ? savedSettings.settings : {}) as Record<string, unknown>;
     const savedLexiconId = typeof settings.active_lexicon_id === 'string' ? settings.active_lexicon_id : '';
     setLexicons(nextLexicons);
+    setBooks(nextBooks);
     setTexts(nextTexts);
     setActiveLexicon(current =>
       nextLexicons.find(lexicon => lexicon.id === current?.id)
@@ -198,7 +211,7 @@ export default function ReaderWorkspace({ session, onSignOut }: Props) {
       || nextLexicons[0]
       || null
     );
-    setActiveText(current => current || nextTexts[0] || null);
+    setActiveText(current => nextTexts.find(text => text.id === current?.id) || nextTexts[0] || null);
     setUserSettings(settings);
     const bookmarks = settings.text_bookmarks;
     setTextBookmarks(bookmarks && typeof bookmarks === 'object' ? bookmarks as TextBookmarks : {});
@@ -239,6 +252,38 @@ export default function ReaderWorkspace({ session, onSignOut }: Props) {
     await selectActiveLexicon(data as Lexicon);
   }
 
+  async function createBook() {
+    if (!supabase) return;
+    const title = window.prompt('Book name', 'New book')?.trim();
+    if (!title) return;
+    const { data, error } = await supabase
+      .from('text_books')
+      .insert({ owner_id: userId, title })
+      .select('*')
+      .single();
+    if (error) return alert(error.message);
+    const book = data as TextBook;
+    setBooks(current => [...current, book].sort((a, b) => a.title.localeCompare(b.title)));
+    setActiveBookId(book.id);
+    setActiveText(null);
+    setDraftBookId(book.id);
+    setDraftTitle('');
+    setDraftText('');
+    setIsAddingText(true);
+  }
+
+  function selectBook(bookId: string) {
+    setActiveBookId(bookId);
+    const availableTexts = bookId === allBooksFilter
+      ? texts
+      : bookId === unfiledBooksFilter
+        ? texts.filter(text => !text.book_id)
+        : texts.filter(text => text.book_id === bookId);
+    setActiveText(current => availableTexts.find(text => text.id === current?.id) || availableTexts[0] || null);
+    setSentenceIndex(0);
+    setIsAddingText(false);
+  }
+
   async function selectActiveLexicon(lexicon: Lexicon | null) {
     setActiveLexicon(lexicon);
     if (!supabase) return;
@@ -254,7 +299,7 @@ export default function ReaderWorkspace({ session, onSignOut }: Props) {
 
   async function saveText() {
     if (!supabase || !draftText.trim()) return;
-    const payload = { owner_id: userId, title: draftTitle.trim() || 'Untitled text', content: draftText, target_language: activeLexicon?.target_language || 'auto' };
+    const payload = { owner_id: userId, book_id: draftBookId || null, title: draftTitle.trim() || 'Untitled text', content: draftText, target_language: activeLexicon?.target_language || 'auto' };
     const { data, error } = await supabase.from('texts').insert(payload).select('*').single();
     if (error) return alert(error.message);
     setTexts([data as TextDoc, ...texts]);
@@ -263,6 +308,22 @@ export default function ReaderWorkspace({ session, onSignOut }: Props) {
     setDraftTitle('');
     setSentenceIndex(0);
     setIsAddingText(false);
+  }
+
+  async function moveActiveText(bookId: string) {
+    if (!supabase || !activeText) return;
+    const nextBookId = bookId || null;
+    const { data, error } = await supabase
+      .from('texts')
+      .update({ book_id: nextBookId })
+      .eq('id', activeText.id)
+      .select('*')
+      .single();
+    if (error) return alert(error.message);
+    const savedText = data as TextDoc;
+    setTexts(current => current.map(text => text.id === savedText.id ? savedText : text));
+    setActiveText(savedText);
+    if (activeBookId !== allBooksFilter) setActiveBookId(nextBookId || unfiledBooksFilter);
   }
 
   function startEditingStory() {
@@ -717,6 +778,7 @@ export default function ReaderWorkspace({ session, onSignOut }: Props) {
     setIsAddingText(true);
     setDraftTitle('');
     setDraftText('');
+    setDraftBookId(activeBookId !== allBooksFilter && activeBookId !== unfiledBooksFilter ? activeBookId : '');
     setSelected(null);
   }
 
@@ -962,10 +1024,18 @@ export default function ReaderWorkspace({ session, onSignOut }: Props) {
           <input ref={importRef} type="file" accept=".json,application/json" hidden onChange={e => e.target.files?.[0] && void importJson(e.target.files[0])}/>
         </section>
         <section className="side-section">
+          <header><span>Books</span><button disabled={isEditingStory || isSavingStoryEdit} onClick={() => void createBook()} title="New book"><Plus size={16}/></button></header>
+          <select disabled={isEditingStory || isSavingStoryEdit} value={activeBookId} onChange={e => selectBook(e.target.value)}>
+            <option value={allBooksFilter}>All books</option>
+            {books.map(book => <option key={book.id} value={book.id}>{book.title}</option>)}
+            <option value={unfiledBooksFilter}>Unfiled</option>
+          </select>
+        </section>
+        <section className="side-section">
           <header><span>Texts</span><button disabled={isEditingStory || isSavingStoryEdit} onClick={startNewText} title="New story"><Plus size={16}/></button></header>
           <select disabled={isEditingStory || isSavingStoryEdit} value={activeText?.id || ''} onChange={e => { setActiveText(texts.find(t => t.id === e.target.value) || null); setSentenceIndex(0); }}>
             <option value="">No text</option>
-            {texts.map(t => <option key={t.id} value={t.id}>{t.title}</option>)}
+            {filteredTexts.map(t => <option key={t.id} value={t.id}>{t.title}</option>)}
           </select>
         </section>
         {isLocalTranslationOwner && <section className="side-section local-translation">
@@ -1003,6 +1073,10 @@ export default function ReaderWorkspace({ session, onSignOut }: Props) {
           <div ref={readerPanelRef} className="panel reader-panel">
             {(!activeText || isAddingText) && <div className="new-text">
               <input placeholder="Text title" value={draftTitle} onChange={e => setDraftTitle(e.target.value)} />
+              <label>Book<select value={draftBookId} onChange={e => setDraftBookId(e.target.value)}>
+                <option value="">Unfiled</option>
+                {books.map(book => <option key={book.id} value={book.id}>{book.title}</option>)}
+              </select></label>
               <textarea placeholder="Paste a reading text here..." value={draftText} onChange={e => setDraftText(e.target.value)} />
               <div className="button-row">
                 <button className="primary" onClick={saveText}><FilePlus size={16}/> Save story</button>
@@ -1032,6 +1106,10 @@ export default function ReaderWorkspace({ session, onSignOut }: Props) {
                   <button disabled={!activeText || !textBookmarks[activeText.id]} onClick={goToBookmark}><Bookmark size={16}/> Go to bookmark</button>
                   <button onClick={startEditingStory}><Pencil size={16}/> Edit story</button>
                 </div>
+                <label className="book-control">Book <select value={activeText.book_id || ''} onChange={e => void moveActiveText(e.target.value)}>
+                  <option value="">Unfiled</option>
+                  {books.map(book => <option key={book.id} value={book.id}>{book.title}</option>)}
+                </select></label>
                 <label className="rate-control">Speed <input type="range" min="0.25" max="1" step="0.05" value={speechRate} onChange={event => setSpeechRate(Number(event.target.value))}/><span>{speechRate.toFixed(2)}x</span></label>
                 <button className={isReading ? 'danger' : ''} onClick={() => isReading ? stopSpeech() : speak(sentenceToText(visibleSentences.flatMap(s => s.tokens)))}>{isReading ? 'Stop' : 'Read'}</button>
                 {readerMode === 'sentence' && isLocalTranslationOwner && <button
@@ -1293,7 +1371,8 @@ function UserManual() {
       <h3>Getting started</h3>
       <ol>
         <li><strong>Choose or create a lexicon.</strong> Use the Lexicons menu on the left. A lexicon stores the words and phrases for one target language, along with definitions in your native language.</li>
-        <li><strong>Choose or add a text.</strong> Use the Texts menu, or its plus button, to paste a story or article and give it a title.</li>
+        <li><strong>Choose or create a book.</strong> Books group related texts, such as the chapters of John or a collection of news articles. Existing texts appear under Unfiled until you assign them.</li>
+        <li><strong>Choose or add a text.</strong> Use the Texts menu, or its plus button, to paste a story or article, give it a title, and choose its book.</li>
         <li><strong>Start reading.</strong> Words are color-coded by learning status. Click any word to open its entry without leaving the text.</li>
       </ol>
     </section>
@@ -1301,6 +1380,7 @@ function UserManual() {
     <section id="manual-reader">
       <h3>Reading texts</h3>
       <dl>
+        <div><dt>Books</dt><dd>Choose a book in the sidebar to see only its texts. Use the Book menu in the reader toolbar to move the current text to another book or back to Unfiled.</dd></div>
         <div><dt>Sentence mode</dt><dd>Shows one sentence at a time. Use Previous and Next to move through the text.</dd></div>
         <div><dt>Full text mode</dt><dd>Shows the entire text on one scrollable page.</dd></div>
         <div><dt>Read aloud</dt><dd>Click Read to hear the visible sentence or full text using your browser's speech voice. Use the Speed control to slow down or speed up playback.</dd></div>

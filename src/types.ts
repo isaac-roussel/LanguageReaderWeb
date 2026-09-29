@@ -26,9 +26,18 @@ export type LexiconEntry = {
   updated_at: string;
 };
 
+export type TextBook = {
+  id: string;
+  owner_id: string;
+  title: string;
+  created_at: string;
+  updated_at: string;
+};
+
 export type TextDoc = {
   id: string;
   owner_id: string;
+  book_id: string | null;
   title: string;
   content: string;
   target_language: string;

@@ -26,6 +26,10 @@ The Codex Sites app is already deployed. To activate the live app:
 
 The browser app will show a setup screen until the Supabase environment variables are present.
 
+## Updating an existing database
+
+If the project was created before text books were added, run `supabase/migrations/20260929135402_add_text_books.sql` once in the Supabase SQL editor before deploying the updated app. Existing texts are preserved and appear as **Unfiled**.
+
 ## Translation policy
 
 V1 does not call a paid translation API. The reader opens DeepL or Google Translate lookup URLs for selected words or phrases, with source and target languages prefilled when possible. Each user's preferred service is saved in their account settings, with DeepL as the default.
