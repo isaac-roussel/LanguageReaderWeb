@@ -4,7 +4,7 @@ import type { PointerEvent as ReactPointerEvent } from 'react';
 import type { Session } from '@supabase/supabase-js';
 import { supabase } from '../lib/supabase';
 import type { Lexicon, LexiconEntry, TextBook, TextDoc } from '../types';
-import { clampStatus, deepLUrl, desktopEntriesFromJson, googleTranslateUrl, normalizedKey, splitLines, toDesktopLexicon } from '../utils/lexicon';
+import { clampStatus, deepLUrl, desktopEntriesFromJson, googleTranslateUrl, languageName, normalizedKey, splitLines, toDesktopLexicon } from '../utils/lexicon';
 import { checkTranslation, collectAutoFillCandidates, testLibreTranslate, translateSelectionWithLibreTranslate, translateWithLibreTranslate } from '../utils/localTranslation';
 import { isWordToken, parseSentences, pickSpeechLocale, sentenceToText } from '../utils/text';
 
@@ -29,9 +29,26 @@ type AutoFillState = {
   message: string;
   failures: AutoFillFailure[];
 };
+type LexiconLanguageDraft = { target_language: string; native_language: string };
+type NewLexiconDraft = LexiconLanguageDraft & { title: string };
 const allBooksFilter = 'all';
 const unfiledBooksFilter = 'unfiled';
 const statusLabel = ['Ignored', 'New', 'Seen', 'Familiar', 'Known'];
+const languageOptions = [
+  ['en', 'English'],
+  ['es', 'Spanish'],
+  ['fr', 'French'],
+  ['de', 'German'],
+  ['it', 'Italian'],
+  ['pt', 'Portuguese'],
+  ['ru', 'Russian'],
+  ['ja', 'Japanese'],
+  ['ko', 'Korean'],
+  ['zh', 'Chinese'],
+  ['ar', 'Arabic'],
+  ['he', 'Hebrew']
+] as const;
+const emptyNewLexicon: NewLexiconDraft = { title: '', target_language: '', native_language: 'en' };
 const popupWidth = 380;
 const popupHeight = 560;
 const libreTranslateOwnerEmail = String(import.meta.env.VITE_LIBRETRANSLATE_OWNER_EMAIL || '').trim().toLowerCase();
@@ -50,6 +67,10 @@ export default function ReaderWorkspace({ session, onSignOut }: Props) {
   const userId = session.user.id;
   const [view, setView] = useState<View>('reader');
   const [lexicons, setLexicons] = useState<Lexicon[]>([]);
+  const [isCreatingLexicon, setIsCreatingLexicon] = useState(false);
+  const [newLexiconDraft, setNewLexiconDraft] = useState<NewLexiconDraft>(emptyNewLexicon);
+  const [lexiconLanguageDraft, setLexiconLanguageDraft] = useState<LexiconLanguageDraft>({ target_language: '', native_language: 'en' });
+  const [isSavingLexicon, setIsSavingLexicon] = useState(false);
   const [books, setBooks] = useState<TextBook[]>([]);
   const [texts, setTexts] = useState<TextDoc[]>([]);
   const [activeLexicon, setActiveLexicon] = useState<Lexicon | null>(null);
@@ -98,6 +119,12 @@ export default function ReaderWorkspace({ session, onSignOut }: Props) {
       setEntries([]);
     }
   }, [activeLexicon?.id]);
+  useEffect(() => {
+    setLexiconLanguageDraft({
+      target_language: activeLexicon?.target_language || '',
+      native_language: activeLexicon?.native_language || 'en'
+    });
+  }, [activeLexicon?.id, activeLexicon?.target_language, activeLexicon?.native_language]);
   useEffect(() => () => {
     window.speechSynthesis.cancel();
     utteranceRef.current = null;
@@ -242,14 +269,51 @@ export default function ReaderWorkspace({ session, onSignOut }: Props) {
     if (requestId === entriesLoadRequestRef.current) setEntries(allEntries);
   }
 
-  async function createLexicon() {
+  function startCreatingLexicon() {
+    setNewLexiconDraft(emptyNewLexicon);
+    setIsCreatingLexicon(true);
+  }
+
+  function cancelCreatingLexicon() {
+    setNewLexiconDraft(emptyNewLexicon);
+    setIsCreatingLexicon(false);
+  }
+
+  async function createLexicon(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
     if (!supabase) return;
-    const title = window.prompt('Lexicon name', 'My Lexicon');
-    if (!title) return;
-    const { data, error } = await supabase.from('lexicons').insert({ owner_id: userId, title, target_language: 'auto', native_language: 'en' }).select('*').single();
+    const title = newLexiconDraft.title.trim();
+    if (!title || !newLexiconDraft.target_language || !newLexiconDraft.native_language) return;
+    setIsSavingLexicon(true);
+    const { data, error } = await supabase.from('lexicons').insert({
+      owner_id: userId,
+      title,
+      target_language: newLexiconDraft.target_language,
+      native_language: newLexiconDraft.native_language
+    }).select('*').single();
+    setIsSavingLexicon(false);
     if (error) return alert(error.message);
-    setLexicons([data as Lexicon, ...lexicons]);
-    await selectActiveLexicon(data as Lexicon);
+    const created = data as Lexicon;
+    setLexicons(current => [created, ...current]);
+    cancelCreatingLexicon();
+    await selectActiveLexicon(created);
+  }
+
+  async function saveLexiconLanguages(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!supabase || !activeLexicon || !lexiconLanguageDraft.target_language || !lexiconLanguageDraft.native_language) return;
+    setIsSavingLexicon(true);
+    const { data, error } = await supabase
+      .from('lexicons')
+      .update(lexiconLanguageDraft)
+      .eq('id', activeLexicon.id)
+      .select('*')
+      .single();
+    setIsSavingLexicon(false);
+    if (error) return alert(error.message);
+    const saved = data as Lexicon;
+    setLexicons(current => current.map(lexicon => lexicon.id === saved.id ? saved : lexicon));
+    setActiveLexicon(saved);
   }
 
   async function createBook() {
@@ -1008,7 +1072,18 @@ export default function ReaderWorkspace({ session, onSignOut }: Props) {
           <button className={view === 'manual' ? 'active' : ''} onClick={() => setView('manual')}><CircleHelp size={17}/> User Manual</button>
         </nav>
         <section className="side-section">
-          <header><span>Lexicons</span><button onClick={createLexicon} title="New lexicon"><Plus size={16}/></button></header>
+          <header><span>Lexicons</span><button onClick={startCreatingLexicon} title="New lexicon"><Plus size={16}/></button></header>
+          {isCreatingLexicon && <form className="sidebar-form" onSubmit={createLexicon}>
+            <label>Name<input autoFocus required placeholder="e.g. English Korean" value={newLexiconDraft.title} onChange={e => setNewLexiconDraft(current => ({ ...current, title: e.target.value }))}/></label>
+            <label>Learned language<select required value={newLexiconDraft.target_language} onChange={e => setNewLexiconDraft(current => ({ ...current, target_language: e.target.value }))}>
+              <option value="">Choose language...</option>
+              {languageOptions.map(([code, name]) => <option key={code} value={code}>{name} ({code})</option>)}
+            </select></label>
+            <label>Definition language<select required value={newLexiconDraft.native_language} onChange={e => setNewLexiconDraft(current => ({ ...current, native_language: e.target.value }))}>
+              {languageOptions.map(([code, name]) => <option key={code} value={code}>{name} ({code})</option>)}
+            </select></label>
+            <div className="button-row"><button className="primary" type="submit" disabled={isSavingLexicon}>Create</button><button type="button" onClick={cancelCreatingLexicon} disabled={isSavingLexicon}>Cancel</button></div>
+          </form>}
           <select value={activeLexicon?.id || ''} onChange={e => void selectActiveLexicon(lexicons.find(l => l.id === e.target.value) || null)}>
             <option value="">No lexicon</option>
             {lexicons.map(l => <option key={l.id} value={l.id}>{l.title}</option>)}
@@ -1017,6 +1092,19 @@ export default function ReaderWorkspace({ session, onSignOut }: Props) {
             <span><strong>{entries.length}</strong> entries</span>
             {statusLabel.map((label, status) => <span key={label}><strong>{lexiconStatusCounts[status]}</strong> {label}</span>)}
           </div>
+          {activeLexicon && <details className="lexicon-settings">
+            <summary>Languages · {languageName(activeLexicon.target_language)} → {languageName(activeLexicon.native_language)}</summary>
+            <form className="sidebar-form" onSubmit={saveLexiconLanguages}>
+              <label>Learned language<select required value={lexiconLanguageDraft.target_language} onChange={e => setLexiconLanguageDraft(current => ({ ...current, target_language: e.target.value }))}>
+                {activeLexicon.target_language === 'auto' && <option value="auto">Auto-detect (not recommended)</option>}
+                {languageOptions.map(([code, name]) => <option key={code} value={code}>{name} ({code})</option>)}
+              </select></label>
+              <label>Definition language<select required value={lexiconLanguageDraft.native_language} onChange={e => setLexiconLanguageDraft(current => ({ ...current, native_language: e.target.value }))}>
+                {languageOptions.map(([code, name]) => <option key={code} value={code}>{name} ({code})</option>)}
+              </select></label>
+              <button className="primary" type="submit" disabled={isSavingLexicon}>Save languages</button>
+            </form>
+          </details>}
           <div className="button-row">
             <button onClick={() => importRef.current?.click()}><Import size={15}/> Import</button>
             <button onClick={exportJson} disabled={!activeLexicon}><Download size={15}/> Export</button>
@@ -1370,7 +1458,7 @@ function UserManual() {
     <section id="manual-start">
       <h3>Getting started</h3>
       <ol>
-        <li><strong>Choose or create a lexicon.</strong> Use the Lexicons menu on the left. A lexicon stores the words and phrases for one target language, along with definitions in your native language.</li>
+        <li><strong>Choose or create a lexicon.</strong> Use the Lexicons menu on the left. Choose the language you are learning and the language used for definitions. You can correct either setting later under Languages.</li>
         <li><strong>Choose or create a book.</strong> Books group related texts, such as the chapters of John or a collection of news articles. Existing texts appear under Unfiled until you assign them.</li>
         <li><strong>Choose or add a text.</strong> Use the Texts menu, or its plus button, to paste a story or article, give it a title, and choose its book.</li>
         <li><strong>Start reading.</strong> Words are color-coded by learning status. Click any word to open its entry without leaving the text.</li>

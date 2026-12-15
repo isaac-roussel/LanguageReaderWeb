@@ -41,6 +41,12 @@ code { background: #eef2f7; border: 1px solid #d7dee9; border-radius: 4px; paddi
 .sidebar-counts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; color: #d9e3f0; font-size: 12px; }
 .sidebar-counts span { background: #18243a; border: 1px solid #2d3a52; border-radius: 6px; padding: 6px 7px; }
 .sidebar-counts strong { color: #fff; font-variant-numeric: tabular-nums; }
+.sidebar-form { display: grid; gap: 9px; padding: 10px; border: 1px solid #38465d; border-radius: 6px; background: #18243a; }
+.sidebar-form label { color: #d9e3f0; font-size: 12px; }
+.sidebar-form .button-row button { flex: 1; }
+.lexicon-settings { color: #d9e3f0; font-size: 12px; }
+.lexicon-settings summary { cursor: pointer; line-height: 1.4; }
+.lexicon-settings[open] summary { margin-bottom: 9px; }
 .local-translation { color: #d9e3f0; font-size: 12px; }
 .local-translation p { margin: 0; line-height: 1.4; overflow-wrap: anywhere; }
 .local-translation progress { width: 100%; accent-color: #7c3aed; }
