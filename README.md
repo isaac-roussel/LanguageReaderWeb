@@ -39,7 +39,7 @@ The optional owner-only local translation tools use Gemma 3 4B through LM Studio
 1. Open LM Studio and load Gemma 3 4B Instruct.
 2. In the Developer tab, configure the server to listen on port `1234` with **Enable CORS** on and **Serve on Local Network** off. Enable API authentication, create a token, and keep both MCP access settings disabled. Start the server.
 3. Open the reader on the same PC. In the local translation panel, enter your LM Studio API token (it is kept only in the current page session) and click **Test connection**. Allow local network access if the browser asks.
-4. Choose **Local Gemma 3 4B** in a word/phrase popup, use **Translate sentence**, or run **Fill new definitions**. For individual words and auto-fill, Gemma receives the surrounding sentence to choose the intended meaning without translating the entire sentence. Review automated definitions before relying on them.
+4. Choose **Local Gemma 3 4B** in the lookup panel, use **Translate sentence**, or run **Fill new definitions**. For individual words and auto-fill, Gemma receives the surrounding sentence to choose the intended meaning without translating the entire sentence. Review automated definitions before relying on them.
 
 Translation requests and API tokens go directly to the local server, not through the hosted app. Definitions you save continue to sync through Supabase as before. The local server is not needed for DeepL or Google Translate.
 

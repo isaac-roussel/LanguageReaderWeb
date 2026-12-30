@@ -1,6 +1,5 @@
-import { BookOpen, Bookmark, CircleHelp, ClipboardPaste, Download, FilePlus, Import, Languages, Library, LogOut, Pencil, Plus, RotateCcw, Save, Search, Sparkles, X } from 'lucide-react';
+import { BookOpen, Bookmark, CircleHelp, ClipboardPaste, Download, FilePlus, Import, Languages, Library, LogOut, Pencil, Plus, Save, Search, Sparkles, X } from 'lucide-react';
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { PointerEvent as ReactPointerEvent } from 'react';
 import type { Session } from '@supabase/supabase-js';
 import { supabase } from '../lib/supabase';
 import type { Lexicon, LexiconEntry, TextBook, TextDoc } from '../types';
@@ -11,8 +10,6 @@ import { isWordToken, parseSentences, pickSpeechLocale, sentenceToText } from '.
 type Props = { session: Session; onSignOut: () => void };
 type View = 'reader' | 'dictionary' | 'review' | 'manual';
 type ReaderTokenSelection = { key: string; text: string; order: number };
-type PopupAnchor = { left: number; top: number; right: number; bottom: number };
-type ReaderPopup = { open: boolean; x: number; y: number; anchor: PopupAnchor | null; manual: boolean };
 type TextBookmark = { sentenceIndex: number; tokenIndex: number };
 type TextBookmarks = Record<string, TextBookmark>;
 type TranslationProvider = 'google' | 'deepl' | 'local_llm';
@@ -49,8 +46,6 @@ const languageOptions = [
   ['he', 'Hebrew']
 ] as const;
 const emptyNewLexicon: NewLexiconDraft = { title: '', target_language: '', native_language: 'en' };
-const popupWidth = 380;
-const popupHeight = 560;
 const localTranslationOwnerEmail = String(import.meta.env.VITE_LOCAL_LLM_OWNER_EMAIL || import.meta.env.VITE_LIBRETRANSLATE_OWNER_EMAIL || '').trim().toLowerCase();
 const initialAutoFillState: AutoFillState = {
   running: false,
@@ -91,8 +86,8 @@ export default function ReaderWorkspace({ session, onSignOut }: Props) {
   const [storyEditDraft, setStoryEditDraft] = useState('');
   const [isSavingStoryEdit, setIsSavingStoryEdit] = useState(false);
   const [readerTokenSelection, setReaderTokenSelection] = useState<ReaderTokenSelection[]>([]);
-  const [readerPopup, setReaderPopup] = useState<ReaderPopup>({ open: false, x: 0, y: 0, anchor: null, manual: false });
-  const [popupTokenPosition, setPopupTokenPosition] = useState<TextBookmark | null>(null);
+  const [isLookupOpen, setIsLookupOpen] = useState(false);
+  const [lookupTokenPosition, setLookupTokenPosition] = useState<TextBookmark | null>(null);
   const [textBookmarks, setTextBookmarks] = useState<TextBookmarks>({});
   const [userSettings, setUserSettings] = useState<Record<string, unknown>>({});
   const [isSavingTranslationProvider, setIsSavingTranslationProvider] = useState(false);
@@ -106,14 +101,13 @@ export default function ReaderWorkspace({ session, onSignOut }: Props) {
   const autoFillAbortRef = useRef<AbortController | null>(null);
   const sentenceTranslationAbortRef = useRef<AbortController | null>(null);
   const entriesLoadRequestRef = useRef(0);
-  const popupRef = useRef<HTMLDivElement>(null);
+  const lookupPanelRef = useRef<HTMLDivElement>(null);
   const readerPanelRef = useRef<HTMLDivElement>(null);
-  const dragRef = useRef<{ pointerId: number; offsetX: number; offsetY: number } | null>(null);
 
   useEffect(() => { void refreshAll(); }, []);
   useEffect(() => {
     setSelected(null);
-    setReaderPopup(current => ({ ...current, open: false }));
+    setIsLookupOpen(false);
     if (activeLexicon) void loadEntries(activeLexicon.id);
     else {
       entriesLoadRequestRef.current += 1;
@@ -143,24 +137,21 @@ export default function ReaderWorkspace({ session, onSignOut }: Props) {
   }, [activeText?.id]);
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setReaderPopup(current => ({ ...current, open: false }));
-    };
-    const onPointerDown = (event: PointerEvent) => {
-      if (!readerPopup.open) return;
-      const target = event.target as Node | null;
-      if (target && popupRef.current?.contains(target)) return;
-      if (target instanceof HTMLElement && target.closest('.reader-panel')) return;
-      setReaderPopup(current => ({ ...current, open: false }));
+      if (event.key === 'Escape') setIsLookupOpen(false);
     };
     window.addEventListener('keydown', onKeyDown);
-    window.addEventListener('pointerdown', onPointerDown);
     return () => {
       window.removeEventListener('keydown', onKeyDown);
-      window.removeEventListener('pointerdown', onPointerDown);
     };
-  }, [readerPopup.open]);
+  }, []);
+  const lookupEntryId = isLookupOpen ? selected?.id : undefined;
   useEffect(() => {
-    if (view !== 'reader') setReaderPopup(current => ({ ...current, open: false }));
+    if (view === 'reader' && lookupEntryId && window.matchMedia('(max-width: 980px)').matches) {
+      lookupPanelRef.current?.scrollIntoView({ block: 'nearest' });
+    }
+  }, [view, lookupEntryId]);
+  useEffect(() => {
+    if (view !== 'reader') setIsLookupOpen(false);
   }, [view]);
   useEffect(() => {
     autoFillAbortRef.current?.abort();
@@ -394,7 +385,7 @@ export default function ReaderWorkspace({ session, onSignOut }: Props) {
   function startEditingStory() {
     if (!activeText) return;
     stopSpeech();
-    setReaderPopup(current => ({ ...current, open: false }));
+    setIsLookupOpen(false);
     setStoryEditDraft(activeText.content);
     setIsEditingStory(true);
   }
@@ -676,7 +667,7 @@ export default function ReaderWorkspace({ session, onSignOut }: Props) {
     const bookmark = textBookmarks[activeText.id];
     if (!bookmark) return;
     setSentenceIndex(bookmark.sentenceIndex);
-    setReaderPopup(current => ({ ...current, open: false }));
+    setIsLookupOpen(false);
     window.requestAnimationFrame(() => {
       const token = readerPanelRef.current?.querySelector<HTMLElement>(
         `[data-reader-token-key="${bookmark.sentenceIndex}:${bookmark.tokenIndex}"]`
@@ -734,7 +725,7 @@ export default function ReaderWorkspace({ session, onSignOut }: Props) {
     setEntries(prev => prev.filter(entry => entry.id !== entryId));
     setSelected(null);
     setReaderTokenSelection([]);
-    setReaderPopup(current => ({ ...current, open: false }));
+    setIsLookupOpen(false);
   }
 
   async function importJson(file: File) {
@@ -812,7 +803,7 @@ export default function ReaderWorkspace({ session, onSignOut }: Props) {
     const target = activeLexicon?.native_language || 'en';
     if (translationProvider === 'local_llm') {
       if (!isLocalTranslationOwner) throw new Error('Local translation is not enabled for this account.');
-      const sentence = readerPopup.open && popupTokenPosition ? sentences[popupTokenPosition.sentenceIndex] : null;
+      const sentence = isLookupOpen && lookupTokenPosition ? sentences[lookupTokenPosition.sentenceIndex] : null;
       try {
         const output = await translateSelectionWithLocalLlm(
           text,
@@ -868,12 +859,11 @@ export default function ReaderWorkspace({ session, onSignOut }: Props) {
       alert('Select a phrase in the reader first.');
       return;
     }
-    const anchor = anchorFromReaderSelection();
     const position = selectedReaderPosition();
     const saved = await upsertEntry(phrase, { scope: 'phrase' }, true);
     if (!saved) return;
-    setPopupTokenPosition(position);
-    openReaderPopup(anchor);
+    setLookupTokenPosition(position);
+    setIsLookupOpen(true);
     setReaderTokenSelection([]);
     window.getSelection()?.removeAllRanges();
   }, [entryMap, activeLexicon?.id, userId, selectedReaderPhrase]);
@@ -926,56 +916,10 @@ export default function ReaderWorkspace({ session, onSignOut }: Props) {
     return `${entry ? `token status-${entry.status}` : 'token status-new'}${phraseClass}${isManuallySelected ? ' token-selected' : ''}`;
   }
 
-  function clampPopupPosition(x: number, y: number) {
-    const margin = 12;
-    const maxX = Math.max(margin, window.innerWidth - popupWidth - margin);
-    const maxY = Math.max(margin, window.innerHeight - popupHeight - margin);
-    return {
-      x: Math.min(Math.max(margin, x), maxX),
-      y: Math.min(Math.max(margin, y), maxY)
-    };
-  }
-
-  function popupPositionForAnchor(anchor: PopupAnchor | null) {
-    if (anchor) return clampPopupPosition(anchor.right + 12, anchor.top);
-    const fallback = readerPanelRef.current?.getBoundingClientRect();
-    if (fallback) return clampPopupPosition(fallback.right - popupWidth - 16, fallback.top + 16);
-    return clampPopupPosition(window.innerWidth - popupWidth - 16, 80);
-  }
-
-  function openReaderPopup(anchor: PopupAnchor | null, forceRecenter = false) {
-    setReaderPopup(current => {
-      const shouldKeepPosition = current.open && !forceRecenter;
-      const position = shouldKeepPosition ? { x: current.x, y: current.y } : popupPositionForAnchor(anchor);
-      return { open: true, x: position.x, y: position.y, anchor: anchor || current.anchor, manual: current.manual || shouldKeepPosition };
-    });
-  }
-
-  function recenterReaderPopup() {
-    setReaderPopup(current => {
-      const position = popupPositionForAnchor(current.anchor);
-      return { ...current, open: true, x: position.x, y: position.y, manual: false };
-    });
-  }
-
-  function anchorFromReaderSelection(): PopupAnchor | null {
-    const firstSelected = readerTokenSelection.slice().sort((a, b) => a.order - b.order)[0];
-    if (firstSelected) {
-      const token = document.querySelector<HTMLElement>(`[data-reader-token-key="${firstSelected.key}"]`);
-      if (token) return token.getBoundingClientRect();
-    }
-    const selection = window.getSelection();
-    if (selection && selection.rangeCount > 0) {
-      const rect = selection.getRangeAt(0).getBoundingClientRect();
-      if (rect.width || rect.height) return rect;
-    }
-    return null;
-  }
-
-  function openToken(token: string, anchor: PopupAnchor | null = null, position: TextBookmark | null = null) {
+  function openToken(token: string, position: TextBookmark) {
     setReaderTokenSelection([]);
-    setPopupTokenPosition(position);
-    openReaderPopup(anchor);
+    setLookupTokenPosition(position);
+    setIsLookupOpen(true);
     const entry = entryMap.get(normalizedKey(token));
     setSelected(entry || null);
     if (!entry) void upsertEntry(token, { status: 1 }, true);
@@ -1011,7 +955,7 @@ export default function ReaderWorkspace({ session, onSignOut }: Props) {
       if (Number.isInteger(sentenceIndex) && Number.isInteger(tokenIndex)) return { sentenceIndex, tokenIndex };
     }
 
-    if (readerPopup.open && popupTokenPosition) return popupTokenPosition;
+    if (isLookupOpen && lookupTokenPosition) return lookupTokenPosition;
     return null;
   }
 
@@ -1036,32 +980,6 @@ export default function ReaderWorkspace({ session, onSignOut }: Props) {
     if (/^[,.;:!?%)\]”’]$/u.test(next)) return false;
     if (/^[(\[{“‘¿¡]$/u.test(token)) return false;
     return true;
-  }
-
-  function startPopupDrag(event: ReactPointerEvent<HTMLDivElement>) {
-    if (window.matchMedia('(max-width: 700px)').matches) return;
-    const target = event.target as HTMLElement;
-    if (target.closest('button, input, textarea, select')) return;
-    event.preventDefault();
-    dragRef.current = {
-      pointerId: event.pointerId,
-      offsetX: event.clientX - readerPopup.x,
-      offsetY: event.clientY - readerPopup.y
-    };
-    event.currentTarget.setPointerCapture(event.pointerId);
-  }
-
-  function movePopupDrag(event: ReactPointerEvent<HTMLDivElement>) {
-    const drag = dragRef.current;
-    if (!drag || drag.pointerId !== event.pointerId) return;
-    const position = clampPopupPosition(event.clientX - drag.offsetX, event.clientY - drag.offsetY);
-    setReaderPopup(current => ({ ...current, open: true, x: position.x, y: position.y, manual: true }));
-  }
-
-  function stopPopupDrag(event: ReactPointerEvent<HTMLDivElement>) {
-    if (dragRef.current?.pointerId !== event.pointerId) return;
-    dragRef.current = null;
-    event.currentTarget.releasePointerCapture(event.pointerId);
   }
 
   return (
@@ -1249,12 +1167,12 @@ export default function ReaderWorkspace({ session, onSignOut }: Props) {
                             toggleReaderToken(token, readerTokenKey, sentenceOrder * 10000 + ti);
                             return;
                           }
-                          if (!hasActiveSelection()) openToken(token, event.currentTarget.getBoundingClientRect(), { sentenceIndex: sentenceOrder, tokenIndex: ti });
+                          if (!hasActiveSelection()) openToken(token, { sentenceIndex: sentenceOrder, tokenIndex: ti });
                         }}
                         onKeyDown={event => {
                           if (event.key === 'Enter' || event.key === ' ') {
                             event.preventDefault();
-                            openToken(token, event.currentTarget.getBoundingClientRect(), { sentenceIndex: sentenceOrder, tokenIndex: ti });
+                            openToken(token, { sentenceIndex: sentenceOrder, tokenIndex: ti });
                           }
                         }}
                         >{token}</span>
@@ -1267,40 +1185,31 @@ export default function ReaderWorkspace({ session, onSignOut }: Props) {
               </article>
             </>}
           </div>
-          {selected && readerPopup.open && <div
-            ref={popupRef}
-            className="reader-popup panel"
-            style={{ left: readerPopup.x, top: readerPopup.y }}
-          >
-            <div
-              className="reader-popup-titlebar"
-              onPointerDown={startPopupDrag}
-              onPointerMove={movePopupDrag}
-              onPointerUp={stopPopupDrag}
-              onPointerCancel={stopPopupDrag}
-            >
-              <span>Lexicon entry</span>
-              <div className="button-row">
-                <button
-                  className={activeText && popupTokenPosition && textBookmarks[activeText.id]?.sentenceIndex === popupTokenPosition.sentenceIndex && textBookmarks[activeText.id]?.tokenIndex === popupTokenPosition.tokenIndex ? 'bookmark-active' : 'ghost'}
-                  disabled={!activeText || !popupTokenPosition}
-                  onClick={() => {
-                    if (!activeText || !popupTokenPosition) return;
-                    const current = textBookmarks[activeText.id];
-                    const isCurrent = current?.sentenceIndex === popupTokenPosition.sentenceIndex && current?.tokenIndex === popupTokenPosition.tokenIndex;
-                    void saveTextBookmark(isCurrent ? null : popupTokenPosition);
-                  }}
-                  title="Bookmark this spot"
-                  aria-label="Bookmark this spot"
-                ><Bookmark size={15}/></button>
-                <button className="ghost" onClick={recenterReaderPopup} title="Recenter"><RotateCcw size={15}/></button>
-                <button className="ghost" onClick={() => setReaderPopup(current => ({ ...current, open: false }))} title="Close"><X size={15}/></button>
+          <aside ref={lookupPanelRef} className={lookupEntryId ? 'panel lookup-panel' : 'panel lookup-panel empty'} aria-label="Lexicon lookup">
+            {selected && isLookupOpen ? <>
+              <div className="lookup-panel-header">
+                <span>Lexicon entry</span>
+                <div className="button-row">
+                  <button
+                    className={activeText && lookupTokenPosition && textBookmarks[activeText.id]?.sentenceIndex === lookupTokenPosition.sentenceIndex && textBookmarks[activeText.id]?.tokenIndex === lookupTokenPosition.tokenIndex ? 'bookmark-active' : 'ghost'}
+                    disabled={!activeText || !lookupTokenPosition}
+                    onClick={() => {
+                      if (!activeText || !lookupTokenPosition) return;
+                      const current = textBookmarks[activeText.id];
+                      const isCurrent = current?.sentenceIndex === lookupTokenPosition.sentenceIndex && current?.tokenIndex === lookupTokenPosition.tokenIndex;
+                      void saveTextBookmark(isCurrent ? null : lookupTokenPosition);
+                    }}
+                    title="Bookmark this spot"
+                    aria-label="Bookmark this spot"
+                  ><Bookmark size={15}/></button>
+                  <button className="ghost" onClick={() => setIsLookupOpen(false)} title="Close lookup" aria-label="Close lookup"><X size={15}/></button>
+                </div>
               </div>
-            </div>
-            <div className="entry-editor reader-popup-editor">
-              <EntryEditorFields selected={selected} onChange={updateSelected} onTranslate={openTranslation} translationProvider={translationProvider} onTranslationProviderChange={saveTranslationProvider} isSavingTranslationProvider={isSavingTranslationProvider} allowLocalTranslation={isLocalTranslationOwner} onDelete={deleteSelectedEntry} />
-            </div>
-          </div>}
+              <div className="entry-editor">
+                <EntryEditorFields key={selected.id} selected={selected} onChange={updateSelected} onTranslate={openTranslation} translationProvider={translationProvider} onTranslationProviderChange={saveTranslationProvider} isSavingTranslationProvider={isSavingTranslationProvider} allowLocalTranslation={isLocalTranslationOwner} onDelete={deleteSelectedEntry} />
+              </div>
+            </> : <p>Select a word or phrase to look it up.</p>}
+          </aside>
         </section>}
 
         {view === 'dictionary' && <section className="panel dictionary-panel">
@@ -1517,7 +1426,7 @@ function UserManual() {
       <h3>Local Gemma 3 4B features</h3>
       <p>These tools are enabled only for specifically approved accounts. Load Gemma 3 4B in LM Studio, start its local server at <code>http://127.0.0.1:1234</code>, and enable CORS. Keep network sharing off and use API authentication; enter the token in the local translation panel for this session. Text is sent directly from the browser to that local service, not through the hosted app.</p>
       <ul>
-        <li><strong>Translate a word or phrase:</strong> Choose Local Gemma 3 4B in an entry popup. The full sentence supplies context, but only the selected word or phrase's translation is added to the Definitions field.</li>
+        <li><strong>Translate a word or phrase:</strong> Choose Local Gemma 3 4B in the lookup panel. The full sentence supplies context, but only the selected word or phrase's translation is added to the Definitions field.</li>
         <li><strong>Translate sentence:</strong> In Sentence mode, translate the entire visible sentence into the active lexicon's native language and show the result inline.</li>
         <li><strong>Fill new definitions:</strong> Test the local connection, find New words in the active text that lack definitions, translate them using their first sentence as context, and save acceptable results automatically. Progress can be stopped, and failed words are reported for review.</li>
       </ul>
