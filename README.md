@@ -20,7 +20,7 @@ The Codex Sites app is already deployed. To activate the live app:
 3. In Codex Sites, set these production environment variables:
    - `VITE_SUPABASE_URL`
    - `VITE_SUPABASE_ANON_KEY`
-   - `VITE_LIBRETRANSLATE_OWNER_EMAIL` (optional; enables the local translation panel for that signed-in email)
+   - `VITE_LOCAL_LLM_OWNER_EMAIL` (optional; enables the local translation panel for that signed-in email; the existing `VITE_LIBRETRANSLATE_OWNER_EMAIL` remains supported)
 4. Redeploy the saved Sites version so the environment variables are applied.
 5. Add invite rows to the `invites` table for beta users.
 
@@ -34,7 +34,14 @@ If the project was created before text books were added, run `supabase/migration
 
 V1 does not call a paid translation API. The reader opens DeepL or Google Translate lookup URLs for selected words or phrases, with source and target languages prefilled when possible. Each user's preferred service is saved in their account settings, with DeepL as the default.
 
-The optional owner-only local translation tools call LibreTranslate at `http://127.0.0.1:5000` directly from the browser. Start the existing Electron repository's `run-libretranslate.ps1` launcher before testing the connection or filling definitions. The word/phrase popup also offers Local LibreTranslate; it translates the selection inside its sentence so the surrounding words provide context, then places only the selected text's translation in the Definitions field. Text sent to this local service does not pass through the hosted app.
+The optional owner-only local translation tools use Gemma 3 4B through LM Studio's OpenAI-compatible API at `http://127.0.0.1:1234/v1` directly from the browser. Existing saved LibreTranslate preferences automatically select the new local provider.
+
+1. Open LM Studio and load Gemma 3 4B Instruct.
+2. In the Developer tab, configure the server to listen on port `1234` with **Enable CORS** on and **Serve on Local Network** off. Enable API authentication, create a token, and keep both MCP access settings disabled. Start the server.
+3. Open the reader on the same PC. In the local translation panel, enter your LM Studio API token (it is kept only in the current page session) and click **Test connection**. Allow local network access if the browser asks.
+4. Choose **Local Gemma 3 4B** in a word/phrase popup, use **Translate sentence**, or run **Fill new definitions**. For individual words and auto-fill, Gemma receives the surrounding sentence to choose the intended meaning without translating the entire sentence. Review automated definitions before relying on them.
+
+Translation requests and API tokens go directly to the local server, not through the hosted app. Definitions you save continue to sync through Supabase as before. The local server is not needed for DeepL or Google Translate.
 
 ## Desktop compatibility
 

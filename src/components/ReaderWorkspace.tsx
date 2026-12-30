@@ -5,7 +5,7 @@ import type { Session } from '@supabase/supabase-js';
 import { supabase } from '../lib/supabase';
 import type { Lexicon, LexiconEntry, TextBook, TextDoc } from '../types';
 import { clampStatus, deepLUrl, desktopEntriesFromJson, googleTranslateUrl, languageName, normalizedKey, splitLines, toDesktopLexicon } from '../utils/lexicon';
-import { checkTranslation, collectAutoFillCandidates, testLibreTranslate, translateSelectionWithLibreTranslate, translateWithLibreTranslate } from '../utils/localTranslation';
+import { checkTranslation, collectAutoFillCandidates, LocalTranslationError, testLocalLlm, translateSelectionWithLocalLlm, translateSentenceWithLocalLlm } from '../utils/localTranslation';
 import { isWordToken, parseSentences, pickSpeechLocale, sentenceToText } from '../utils/text';
 
 type Props = { session: Session; onSignOut: () => void };
@@ -15,7 +15,7 @@ type PopupAnchor = { left: number; top: number; right: number; bottom: number };
 type ReaderPopup = { open: boolean; x: number; y: number; anchor: PopupAnchor | null; manual: boolean };
 type TextBookmark = { sentenceIndex: number; tokenIndex: number };
 type TextBookmarks = Record<string, TextBookmark>;
-type TranslationProvider = 'google' | 'deepl' | 'libretranslate';
+type TranslationProvider = 'google' | 'deepl' | 'local_llm';
 type LocalConnection = 'idle' | 'checking' | 'connected' | 'offline';
 type SentenceTranslation = { status: 'idle' | 'translating' | 'translated' | 'error'; text: string };
 type AutoFillFailure = { word: string; reason: string };
@@ -51,7 +51,7 @@ const languageOptions = [
 const emptyNewLexicon: NewLexiconDraft = { title: '', target_language: '', native_language: 'en' };
 const popupWidth = 380;
 const popupHeight = 560;
-const libreTranslateOwnerEmail = String(import.meta.env.VITE_LIBRETRANSLATE_OWNER_EMAIL || '').trim().toLowerCase();
+const localTranslationOwnerEmail = String(import.meta.env.VITE_LOCAL_LLM_OWNER_EMAIL || import.meta.env.VITE_LIBRETRANSLATE_OWNER_EMAIL || '').trim().toLowerCase();
 const initialAutoFillState: AutoFillState = {
   running: false,
   total: 0,
@@ -98,6 +98,7 @@ export default function ReaderWorkspace({ session, onSignOut }: Props) {
   const [isSavingTranslationProvider, setIsSavingTranslationProvider] = useState(false);
   const [localConnection, setLocalConnection] = useState<LocalConnection>('idle');
   const [localConnectionMessage, setLocalConnectionMessage] = useState('Not tested');
+  const [localApiToken, setLocalApiToken] = useState('');
   const [sentenceTranslation, setSentenceTranslation] = useState<SentenceTranslation>({ status: 'idle', text: '' });
   const [autoFillState, setAutoFillState] = useState<AutoFillState>(initialAutoFillState);
   const importRef = useRef<HTMLInputElement>(null);
@@ -208,12 +209,12 @@ export default function ReaderWorkspace({ session, onSignOut }: Props) {
   }, [activeBookId, texts]);
   const familiar = entries.filter(e => e.status === 3);
   const due = entries.filter(e => e.status > 0 && e.status < 4);
-  const isLocalTranslationOwner = Boolean(libreTranslateOwnerEmail)
-    && session.user.email?.trim().toLowerCase() === libreTranslateOwnerEmail;
+  const isLocalTranslationOwner = Boolean(localTranslationOwnerEmail)
+    && session.user.email?.trim().toLowerCase() === localTranslationOwnerEmail;
   const translationProvider: TranslationProvider = userSettings.translation_provider === 'google'
     ? 'google'
-    : userSettings.translation_provider === 'libretranslate' && isLocalTranslationOwner
-      ? 'libretranslate'
+    : (userSettings.translation_provider === 'local_llm' || userSettings.translation_provider === 'libretranslate') && isLocalTranslationOwner
+      ? 'local_llm'
       : 'deepl';
 
   async function refreshAll() {
@@ -515,17 +516,17 @@ export default function ReaderWorkspace({ session, onSignOut }: Props) {
   }
 
   function localTranslationError(error: unknown) {
-    if (error instanceof Error && error.message.includes('timed out')) return error.message;
-    return 'Could not reach local LibreTranslate. Start run-libretranslate.ps1, allow local network access if your browser asks, then try again.';
+    if (error instanceof LocalTranslationError) return error.message;
+    return 'Could not reach LM Studio. Start its local server on port 1234, enable CORS, and allow local network access if your browser asks.';
   }
 
   async function checkLocalTranslation() {
     setLocalConnection('checking');
     setLocalConnectionMessage('Checking...');
     try {
-      await testLibreTranslate();
+      await testLocalLlm({ apiToken: localApiToken });
       setLocalConnection('connected');
-      setLocalConnectionMessage('Connected to LibreTranslate');
+      setLocalConnectionMessage('Connected · Gemma 3 4B');
       return true;
     } catch (error) {
       setLocalConnection('offline');
@@ -599,10 +600,11 @@ export default function ReaderWorkspace({ session, onSignOut }: Props) {
     autoFillAbortRef.current = controller;
     setAutoFillState({ ...initialAutoFillState, running: true, total: candidates.length });
 
+    let model: string;
     try {
-      await testLibreTranslate(controller.signal);
+      model = await testLocalLlm({ apiToken: localApiToken, signal: controller.signal });
       setLocalConnection('connected');
-      setLocalConnectionMessage('Connected to LibreTranslate');
+      setLocalConnectionMessage('Connected · Gemma 3 4B');
     } catch (error) {
       autoFillAbortRef.current = null;
       setLocalConnection('offline');
@@ -626,7 +628,7 @@ export default function ReaderWorkspace({ session, onSignOut }: Props) {
       if (controller.signal.aborted) break;
       setAutoFillState(current => ({ ...current, current: candidate.word }));
       try {
-        const output = await translateWithLibreTranslate(candidate.word, source, target, controller.signal);
+        const output = await translateSelectionWithLocalLlm(candidate.word, candidate.sentence, source, target, { apiToken: localApiToken, model, signal: controller.signal });
         const checked = checkTranslation(candidate.word, output);
         if (!checked.ok) {
           failures.push({ word: candidate.word, reason: checked.reason });
@@ -688,7 +690,7 @@ export default function ReaderWorkspace({ session, onSignOut }: Props) {
     const sentence = sentences[sentenceIndex];
     if (!sentence) return;
 
-    const sourceText = sentenceToText(sentence.tokens).trim();
+    const sourceText = (sentence.raw || sentenceToText(sentence.tokens)).trim();
     if (!sourceText) return;
 
     const controller = new AbortController();
@@ -697,16 +699,16 @@ export default function ReaderWorkspace({ session, onSignOut }: Props) {
     setSentenceTranslation({ status: 'translating', text: '' });
 
     try {
-      const output = await translateWithLibreTranslate(
+      const output = await translateSentenceWithLocalLlm(
         sourceText,
         activeLexicon.target_language || 'auto',
         activeLexicon.native_language || 'en',
-        controller.signal
+        { apiToken: localApiToken, signal: controller.signal }
       );
       if (controller.signal.aborted) return;
-      if (!output) throw new Error('LibreTranslate returned an empty translation.');
+      if (!output) throw new LocalTranslationError('Gemma returned an empty translation.');
       setLocalConnection('connected');
-      setLocalConnectionMessage('Connected to LibreTranslate');
+      setLocalConnectionMessage('Connected · Gemma 3 4B');
       setSentenceTranslation({ status: 'translated', text: output });
     } catch (error) {
       if (controller.signal.aborted) return;
@@ -808,24 +810,25 @@ export default function ReaderWorkspace({ session, onSignOut }: Props) {
   async function openTranslation(text: string) {
     const source = activeLexicon?.target_language || 'auto';
     const target = activeLexicon?.native_language || 'en';
-    if (translationProvider === 'libretranslate') {
+    if (translationProvider === 'local_llm') {
       if (!isLocalTranslationOwner) throw new Error('Local translation is not enabled for this account.');
       const sentence = readerPopup.open && popupTokenPosition ? sentences[popupTokenPosition.sentenceIndex] : null;
       try {
-        const output = await translateSelectionWithLibreTranslate(
+        const output = await translateSelectionWithLocalLlm(
           text,
-          sentence ? sentenceToText(sentence.tokens) : text,
+          sentence ? sentence.raw || sentenceToText(sentence.tokens) : '',
           source,
-          target
+          target,
+          { apiToken: localApiToken }
         );
         setLocalConnection('connected');
-        setLocalConnectionMessage('Connected to LibreTranslate');
+        setLocalConnectionMessage('Connected · Gemma 3 4B');
         const checked = checkTranslation(text, output);
-        if (!checked.ok) throw new Error(`LibreTranslate result rejected: ${checked.reason}.`);
+        if (!checked.ok) throw new LocalTranslationError(`Gemma result rejected: ${checked.reason}.`);
         return checked.translation;
       } catch (error) {
         const isResultError = error instanceof Error
-          && (error.message.includes('selected text marker') || error.message.includes('result rejected'));
+          && (error.message.includes('result rejected') || error.message.includes('empty translation') || error.message.includes('incomplete translation'));
         setLocalConnection(isResultError ? 'connected' : 'offline');
         const message = isResultError && error instanceof Error ? error.message : localTranslationError(error);
         setLocalConnectionMessage(message);
@@ -1127,7 +1130,8 @@ export default function ReaderWorkspace({ session, onSignOut }: Props) {
           </select>
         </section>
         {isLocalTranslationOwner && <section className="side-section local-translation">
-          <header><span>Local translation</span><Sparkles size={15}/></header>
+          <header><span>Gemma 3 4B · Local translation</span><Sparkles size={15}/></header>
+          <input type="password" aria-label="LM Studio API token" placeholder="API token (if required)" autoComplete="off" value={localApiToken} disabled={localConnection === 'checking' || autoFillState.running} onChange={event => { setLocalApiToken(event.target.value); setLocalConnection('idle'); setLocalConnectionMessage('Not tested'); }}/>
           <p className={`local-status ${localConnection}`}>{localConnectionMessage}</p>
           <button
             onClick={() => void checkLocalTranslation()}
@@ -1419,7 +1423,7 @@ function EntryEditorFields({ selected, onChange, onTranslate, translationProvide
         >
           <option value="google">Google Translate</option>
           <option value="deepl">DeepL</option>
-          {allowLocalTranslation && <option value="libretranslate">Local LibreTranslate</option>}
+          {allowLocalTranslation && <option value="local_llm">Local Gemma 3 4B</option>}
         </select>
         <button disabled={isTranslating || isSavingTranslationProvider} onClick={() => void translateEntry()}>{isTranslating ? 'Translating...' : 'Translate'}</button>
       </div>
@@ -1510,12 +1514,12 @@ function UserManual() {
 
     <section id="manual-special" className="manual-special">
       <div className="special-request-label">Special request only</div>
-      <h3>Local LibreTranslate features</h3>
-      <p>These tools are enabled only for specifically approved accounts and require LibreTranslate to be running locally at <code>http://127.0.0.1:5000</code>. Text is sent directly from the browser to that local service, not through the hosted app.</p>
+      <h3>Local Gemma 3 4B features</h3>
+      <p>These tools are enabled only for specifically approved accounts. Load Gemma 3 4B in LM Studio, start its local server at <code>http://127.0.0.1:1234</code>, and enable CORS. Keep network sharing off and use API authentication; enter the token in the local translation panel for this session. Text is sent directly from the browser to that local service, not through the hosted app.</p>
       <ul>
-        <li><strong>Translate a word or phrase:</strong> Choose Local LibreTranslate in an entry popup. The full sentence supplies context, but only the selected word or phrase's translation is added to the Definitions field.</li>
+        <li><strong>Translate a word or phrase:</strong> Choose Local Gemma 3 4B in an entry popup. The full sentence supplies context, but only the selected word or phrase's translation is added to the Definitions field.</li>
         <li><strong>Translate sentence:</strong> In Sentence mode, translate the entire visible sentence into the active lexicon's native language and show the result inline.</li>
-        <li><strong>Fill new definitions:</strong> Test the local connection, find New words in the active text that lack definitions, translate them in sequence, and save acceptable results automatically. Progress can be stopped, and failed words are reported for review.</li>
+        <li><strong>Fill new definitions:</strong> Test the local connection, find New words in the active text that lack definitions, translate them using their first sentence as context, and save acceptable results automatically. Progress can be stopped, and failed words are reported for review.</li>
       </ul>
       <p>Access to these features is available by special request only.</p>
     </section>
